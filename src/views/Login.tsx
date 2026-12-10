@@ -30,20 +30,31 @@ export default function Login() {
       if (setupNeeded) {
         if (name.trim().length < 2) throw new Error('اكتب الاسم الكامل.');
         if (password.length < 6) throw new Error('كلمة المرور 6 أحرف على الأقل.');
+        const fullName = name.trim();
+        const roleTitle = initRole === 'executive_director' ? 'المدير التنفيذي' : 'رئيس المؤسسة';
+        try {
+          localStorage.setItem('hayat:pendingSetupName', fullName);
+          localStorage.setItem('hayat:pendingSetupTitle', roleTitle);
+        } catch {
+          /* تجاهل */
+        }
         const cred = await createUserWithEmailAndPassword(auth, usernameToEmail(username), password);
         const b = writeBatch(db);
         b.set(doc(db, 'users', cred.user.uid), {
-          name: name.trim(),
+          name: fullName,
           username: username.trim().toLowerCase(),
           role: 'president',
-          title: initRole === 'executive_director' ? 'المدير التنفيذي' : 'رئيس المؤسسة',
+          title: roleTitle,
           active: true,
           allowedTracks: ['*'],
           createdAt: nowISO(),
         });
         b.set(doc(db, 'meta', 'setup'), { done: true, at: nowISO() });
-        DEFAULT_TRACKS.forEach((t) => b.set(doc(db, 'tracks', t.id), JSON.parse(JSON.stringify(t))));
         await b.commit();
+        // تثبيت المسارات السبعة في عملية منفصلة بعد اعتماد مستند المستخدم القيادي
+        const tb = writeBatch(db);
+        DEFAULT_TRACKS.forEach((t) => tb.set(doc(db, 'tracks', t.id), JSON.parse(JSON.stringify(t))));
+        await tb.commit().catch(() => {});
       } else {
         await signInWithEmailAndPassword(auth, usernameToEmail(username), password);
       }

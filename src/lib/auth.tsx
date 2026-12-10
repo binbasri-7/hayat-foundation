@@ -1,11 +1,13 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, writeBatch } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import type { UserProfile } from './types';
 import { resetStore } from './store';
 import { clearDirty } from './session';
 import { logAudit } from './audit';
+import { DEFAULT_TRACKS } from './tracks';
+import { nowISO } from './format';
 
 const IDLE_STORAGE_KEY = 'hayat:lastActivityAt';
 /** مهلة عدم الاستخدام الافتراضية: 5 دقائق بالضبط */
@@ -73,8 +75,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(true);
       unsubProfile = onSnapshot(
         doc(db, 'users', u.uid),
-        (snap) => {
+        async (snap) => {
           if (!snap.exists()) {
+            // إذا لم يكتمل الإعداد الأول بعد (بسبب تعارض لحظة الإنشاء الأول)، نكمل تهيئة الحساب القيادي تلقائيا
+            try {
+              const setupSnap = await getDoc(doc(db, 'meta', 'setup'));
+              if (!setupSnap.exists()) {
+                const uname = (u.email || '').split('@')[0] || 'admin';
+                const savedName = localStorage.getItem('hayat:pendingSetupName') || uname;
+                const savedTitle = localStorage.getItem('hayat:pendingSetupTitle') || 'رئيس المؤسسة';
+                const b = writeBatch(db);
+                b.set(doc(db, 'users', u.uid), {
+                  name: savedName,
+                  username: uname,
+                  role: 'president',
+                  title: savedTitle,
+                  active: true,
+                  allowedTracks: ['*'],
+                  createdAt: nowISO(),
+                });
+                b.set(doc(db, 'meta', 'setup'), { done: true, at: nowISO() });
+                await b.commit();
+                const tb = writeBatch(db);
+                DEFAULT_TRACKS.forEach((t) => tb.set(doc(db, 'tracks', t.id), JSON.parse(JSON.stringify(t))));
+                await tb.commit().catch(() => {});
+                return;
+              }
+            } catch {
+              /* تجاهل */
+            }
             setProfile(null);
             setProblem('هذا الحساب غير مضاف في النظام. تواصل مع إدارة المؤسسة.');
           } else {
